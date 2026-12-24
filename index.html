@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Bestzug</title>
+<meta name="claude:search" content="Schachanalyse auf Deutsch mit Stockfish im Browser. Screenshot eines Schachbretts hochladen, die Figuren werden auf einem digitalen Brett aufgestellt, und der beste Zug erscheint. Dazu Gegnerzug, Varianten, Partie gegen den Computer, Partieauswertung und Fehlertraining. Weinrotes Design mit mintgrünem Ergebnisfeld.">
+<meta name="description" content="Screenshot vom Schachbrett hochladen, besten Zug sehen. Stockfish läuft direkt im Browser.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="pieces/wN.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><img src="pieces/wN.svg" alt="">Bestzug</h1>
+  <nav role="tablist" aria-label="Bereich">
+    <button role="tab" data-mode="analyse">Analyse</button>
+    <button role="tab" data-mode="spielen">Spielen</button>
+    <button role="tab" data-mode="training">Training</button>
+  </nav>
+  <button id="shot" class="main">Screenshot hochladen</button>
+  <input id="file" type="file" accept="image/*" hidden>
+</header>
+
+<main>
+  <section id="left" aria-label="Schachbrett">
+    <div id="boardrow">
+      <div id="evalbar" role="img" aria-label="Bewertung"><div id="evalfill"></div><span id="evalnum"></span></div>
+      <div id="board"><div id="squares"></div><div id="men"></div><svg id="arrows" viewBox="0 0 8 8" aria-hidden="true"></svg><div id="promo" hidden></div></div>
+    </div>
+    <div id="palette" hidden></div>
+    <div id="tools">
+      <button id="first" aria-label="Zum Anfang">«</button>
+      <button id="prev" aria-label="Zug zurück">‹</button>
+      <button id="next" aria-label="Zug vor">›</button>
+      <button id="last" aria-label="Zum Ende">»</button>
+      <span class="gap"></span>
+      <button id="flip">Ansicht drehen</button>
+      <button id="edit">Aufstellen</button>
+      <button id="io">Import / Export</button>
+    </div>
+  </section>
+
+  <section id="panel" aria-label="Auswertung">
+    <div id="verdict" aria-live="polite"></div>
+    <div id="notice" hidden></div>
+    <div id="body"></div>
+  </section>
+</main>
+
+<footer>
+  <span>Alles läuft in deinem Browser. Bilder verlassen dein Gerät nicht.</span>
+  <a href="engine/COPYING.txt">Stockfish 19 (GPLv3)</a>
+  <a href="https://github.com/nmrugg/stockfish.js">Engine-Quellcode</a>
+  <span>Figuren von Colin M. L. Burnett (GPLv2+)</span>
+</footer>
+
+<div id="drop" hidden>Screenshot hier ablegen</div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
