@@ -1,6 +1,6 @@
 import { Chess } from './lib/chess.js';
 import { Engine } from './engine.js';
-import { Net, detectBoard, cutCells, readBoard } from './vision.js';
+import { Net, detectBoard, cutCells, readBoard, readPhoto } from './vision.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const $ = s => document.querySelector(s);
@@ -246,18 +246,38 @@ async function readImage(file) {
   } catch { return toast('Dieses Bild lässt sich nicht öffnen. Versuche es als PNG oder JPG.'); }
   const small = canvasOf(shot.full, 900), k = shot.full.width / small.width;
   const c = detectBoard(pixels(small));
-  if (!c) { hideToast(); return cropDialog(true); }
-  shot.corners = c.map(([x, y]) => [x * k, y * k]);
-  await recognise();
+  if (c) { // gleichmäßiges Gitter gefunden: vermutlich ein digitales Brett
+    shot.corners = c.map(([x, y]) => [x * k, y * k]);
+    const d = await recognise(true);
+    if (d) return;
+  }
+  await photo();
+}
+// Echtes Brett auf einem Foto lesen. box: Ausschnitt [links, oben, rechts, unten] oder leer für das ganze Bild
+async function photo(box) {
+  const mine = shot; let r;
+  toast('Lese das echte Brett …', 0);
+  try { r = await readPhoto(shot.full, box, p => toast(`Lade die Foto-Erkennung, nur beim ersten Mal … ${Math.round(p * 100)} %`, 0)); }
+  catch { if (shot === mine) { hideToast(); cropDialog(true); toast('Die Foto-Erkennung lässt sich hier nicht starten. Du kannst ein digitales Brett von Hand markieren.', 7000); } return; }
+  if (shot !== mine) return;
+  hideToast();
+  if (r.unsure.length > 12 || r.labels.filter(Boolean).length < 2) return cropDialog(true);
+  adopt(r);
 }
 function toCanvas(img) { const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); return c; }
-async function recognise() {
+async function recognise(auto) {
   let n; try { n = await net(); } catch { return toast('Die Figurenerkennung konnte nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.'); }
   const r = readBoard(n, cutCells(pixels(shot.full), shot.corners), learned);
+  const poor = r.labels.filter(Boolean).length < 2 || r.unsure.length > (auto ? AUTO_LIMIT : 16);
+  if (poor && auto) return false;
   hideToast();
-  if (r.labels.filter(Boolean).length < 2 || r.unsure.length > 16) return cropDialog(true);
-  Object.assign(shot, r);
-  shot.turn = r.mover ? other(r.mover) : r.whiteBottom ? 'w' : 'b'; shot.turnSure = !!r.mover;
+  if (poor) return cropDialog(true);
+  adopt(r); return true;
+}
+const AUTO_LIMIT = 4; // mehr unsichere Felder deuten auf ein echtes Brett hin
+function adopt(r) {
+  Object.assign(shot, { photo: false, blackView: false }, r);
+  shot.turn = r.mover ? other(r.mover) : r.whiteBottom && !r.blackView ? 'w' : 'b'; shot.turnSure = !!r.mover;
   const t = document.createElement('canvas'); t.height = 168; t.width = Math.min(300, 168 * shot.full.width / shot.full.height);
   t.getContext('2d').drawImage(shot.full, 0, 0, t.width, t.height); shot.thumb = t.toDataURL('image/jpeg', .8);
   playing = null; if (mode !== 'analyse') { mode = 'analyse'; }
@@ -276,7 +296,7 @@ function fenOf(b, turn, cast) {
   return `${s} ${turn} ${cast} - 0 1`;
 }
 function placeShot() {
-  const b = shotBoard(); flipped = !shot.whiteBottom;
+  const b = shotBoard(); flipped = !shot.whiteBottom !== !!shot.blackView;
   let fen = fenOf(b, shot.turn, castling(b));
   if (problem(fen)) { const f2 = fenOf(b, other(shot.turn), castling(b)); if (!problem(f2)) { fen = f2; shot.turn = other(shot.turn); shot.turnSure = true; } }
   unsure = shot.unsure.map(i => shot.whiteBottom ? i : 63 - i);
@@ -290,8 +310,10 @@ function cropDialog(missed) {
   dialog(`<h2>${missed ? 'Brett von Hand markieren' : 'Ausschnitt anpassen'}</h2>
     <p>${missed ? 'Im Bild wurde kein Brett gefunden. ' : ''}Ziehe die vier Punkte genau auf die Ecken des Bretts, ohne den Rand.</p>
     <div id="crop"><img alt="Dein Screenshot" src="${c.toDataURL('image/jpeg', .85)}"><svg viewBox="0 0 ${W} ${H}"></svg></div>
-    <div class="row"><button class="main" data-x="ok">Figuren erkennen</button><button data-x="close">Abbrechen</button></div>`, async () => {
-    shot.corners = q; closeDialog(); toast('Erkenne die Figuren …', 0); await new Promise(r => setTimeout(r, 30)); recognise();
+    <div class="row"><button class="main" data-x="ok">Digitales Brett erkennen</button><button class="main" data-x="alt">Echtes Brett erkennen</button><button data-x="close">Abbrechen</button></div>`, async x => {
+    shot.corners = q; closeDialog();
+    if (x === 'alt') { const X = q.map(p => p[0]), Y = q.map(p => p[1]), l = Math.min(...X), t = Math.min(...Y), w = Math.max(...X) - l, h = Math.max(...Y) - t; return photo([l - w * .08, t - h * .2, l + w * 1.08, t + h * 1.08]); }
+    toast('Erkenne die Figuren …', 0); await new Promise(r => setTimeout(r, 30)); recognise();
   });
   const svg = $('#crop svg'), R = Math.max(W, H) / 45;
   const paint = () => {
@@ -316,13 +338,13 @@ function closeEditor() {
   const c = [...'KQkq'].filter(x => ed.cast.has(x) && castling(ed.b).includes(x)).join('') || '-';
   const fen = fenOf(ed.b, ed.turn, c), p = problem(fen);
   if (p) return toast(p);
-  if (shot) { // aus Korrekturen lernen: Merkmale der falsch erkannten Felder merken
+  if (shot?.labels) { // aus Korrekturen lernen: Merkmale der falsch erkannten Felder merken
     let n = 0;
     shotBoard().forEach((l, i) => {
       if (l === ed.b[i]) return;
-      const k = shot.whiteBottom ? i : 63 - i; learned.push({ e: shot.features[k], l: ed.b[i] }); shot.labels[k] = ed.b[i]; n++;
+      const k = shot.whiteBottom ? i : 63 - i; if (shot.features) learned.push({ e: shot.features[k], l: ed.b[i] }); shot.labels[k] = ed.b[i]; n++;
     });
-    if (n && n <= 12) { learned = learned.slice(-300); save('learned', learned); toast(`${n === 1 ? 'Korrektur' : n + ' Korrekturen'} gemerkt. Die Erkennung nutzt das beim nächsten Bild.`); } else learned = load('learned', []);
+    if (n && n <= 12 && shot.features) { learned = learned.slice(-300); save('learned', learned); toast(`${n === 1 ? 'Korrektur' : n + ' Korrekturen'} gemerkt. Die Erkennung nutzt das beim nächsten Bild.`); } else learned = load('learned', []);
     shot.turn = ed.turn; shot.turnSure = true; shot.unsure = [];
   }
   unsure = []; setGame(fen); draw(); think();
@@ -563,9 +585,9 @@ function drawNotice() {
   const n = $('#notice'); n.hidden = !shot?.labels || !!ed || mode !== 'analyse' || game.ply > 0 || game.moves.length > 0;
   if (n.hidden) return;
   const u = unsure.length;
-  n.innerHTML = `<img alt="Dein Screenshot" src="${shot.thumb}"><p>${u ? `<b>${u === 1 ? 'Ein Feld ist' : u + ' Felder sind'} unsicher</b> und gelb umrandet. Bitte prüfen.` : 'Stellung aus deinem Screenshot übernommen.'}${shot.turnSure ? '' : ' Stimmt, wer am Zug ist?'}</p>
+  n.innerHTML = `<img alt="Dein Screenshot" src="${shot.thumb}"><p>${u ? `<b>${u === 1 ? 'Ein Feld ist' : u + ' Felder sind'} unsicher</b> und gelb umrandet. Bitte prüfen.` : shot.photo ? 'Stellung aus deinem Foto übernommen.' : 'Stellung aus deinem Screenshot übernommen.'}${shot.turnSure ? '' : ' Stimmt, wer am Zug ist?'}</p>
     ${seg('shotturn', turnOf(game.start), [['w', 'Weiß zieht'], ['b', 'Schwarz zieht']])}
-    <button data-a="shotfix">Figuren korrigieren</button><button data-a="shotrot">Seiten tauschen</button><button data-a="shotcrop">Ausschnitt</button><button data-a="shotok" class="quiet">Schließen</button>`;
+    <button data-a="shotfix">Figuren korrigieren</button><button data-a="shotrot">Seiten tauschen</button>${shot.photo ? '<button data-a="shot90">Um 90° drehen</button>' : ''}<button data-a="shotcrop">Ausschnitt</button><button data-a="shotok" class="quiet">Schließen</button>`;
 }
 function drawPalette() {
   const p = $('#palette'); p.hidden = !ed; if (!ed) return;
@@ -600,7 +622,7 @@ function setMode(m) {
 
 /* ---------- Dialoge ---------- */
 const dlg = $('#dlg');
-function dialog(html, ok) { dlg.innerHTML = html; dlg.onclick = e => { const x = e.target.closest('[data-x]')?.dataset.x; if (x === 'close') closeDialog(); if (x === 'ok') ok(); if (x === 'fen' || x === 'pgn') copy($(x === 'fen' ? '#fen' : '#pgn')); }; if (!dlg.open) dlg.showModal(); }
+function dialog(html, ok) { dlg.innerHTML = html; dlg.onclick = e => { const x = e.target.closest('[data-x]')?.dataset.x; if (x === 'close') closeDialog(); if (x === 'ok' || x === 'alt') ok(x); if (x === 'fen' || x === 'pgn') copy($(x === 'fen' ? '#fen' : '#pgn')); }; if (!dlg.open) dlg.showModal(); }
 const closeDialog = () => dlg.close();
 let toastT = 0;
 function toast(t, ms = 4500) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(toastT); if (ms) toastT = setTimeout(hideToast, ms); }
@@ -650,7 +672,8 @@ const ACT = {
   pvtake() { stopTimer(); const u = preview.ucis.slice(0, preview.i); preview = null; for (const x of u) pushMove(step(gameFen(), x)); draw(); think(); },
   pvclose: closePreview,
   shotfix() { const u = unsure; openEditor(); unsure = u; draw(); }, shotcrop() { cropDialog(false); }, shotok() { shot = null; unsure = []; draw(); },
-  shotrot() { shot.whiteBottom = !shot.whiteBottom; if (!shot.turnSure) shot.turn = shot.whiteBottom ? 'w' : 'b'; placeShot(); },
+  shot90() { const l = shot.labels, u = shot.unsure, at = i => (7 - (i & 7)) * 8 + (i >> 3); shot.labels = l.map((_, i) => l[at(i)]); shot.unsure = l.map((_, i) => i).filter(i => u.includes(at(i))); placeShot(); },
+  shotrot() { shot.whiteBottom = !shot.whiteBottom; if (!shot.turnSure) shot.turn = shot.whiteBottom !== !!shot.blackView ? 'w' : 'b'; placeShot(); },
 };
 function settle(name, v) {
   if (name === 'edturn') { ed.turn = v; return drawBody(); }

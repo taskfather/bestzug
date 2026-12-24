@@ -249,17 +249,8 @@ export function cosine(a, b) {
   for (let i = 0; i < a.length; i++) { s += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; }
   return s / Math.sqrt(x * y || 1);
 }
-// learned: [{ e: number[64], l: Label }] aus früheren Korrekturen
-export function readBoard(net, cells, learned = []) {
-  const out = cells.map(c => net.run(c));
-  const P = out.map((o, i) => {
-    const p = [...o.p];
-    if (i < 8 || i > 55) p[1] = p[7] = 0; // keine Bauern auf der ersten und letzten Reihe
-    let hit = null, sim = .95;
-    for (const t of learned) { const c = cosine(o.e, t.e); if (c > sim) { sim = c; hit = t; } }
-    if (hit) { p.fill(0); p[LABELS.indexOf(hit.l)] = 1; }
-    return p;
-  });
+// Wahrscheinlichkeiten -> Figuren, mit genau einem König je Farbe
+export function settle(P, limit = .75) {
   const top = p => p.indexOf(Math.max(...p));
   for (const K of [6, 12]) { // genau ein König je Farbe
     const cand = P.map((p, i) => i).filter(i => top(P[i]) === K).sort((a, b) => P[b][K] - P[a][K]);
@@ -271,7 +262,21 @@ export function readBoard(net, cells, learned = []) {
   }
   const labels = P.map(p => LABELS[top(p)]);
   const sure = P.map(p => Math.max(...p) / (p.reduce((a, b) => a + b) || 1));
-  const unsure = P.map((p, i) => i).filter(i => sure[i] < .75 || Math.max(...P[i]) < .55);
+  const unsure = P.map((p, i) => i).filter(i => sure[i] < limit || Math.max(...P[i]) < .55);
+  return { labels, unsure };
+}
+// learned: [{ e: number[64], l: Label }] aus früheren Korrekturen
+export function readBoard(net, cells, learned = []) {
+  const out = cells.map(c => net.run(c));
+  const P = out.map((o, i) => {
+    const p = [...o.p];
+    if (i < 8 || i > 55) p[1] = p[7] = 0; // keine Bauern auf der ersten und letzten Reihe
+    let hit = null, sim = .95;
+    for (const t of learned) { const c = cosine(o.e, t.e); if (c > sim) { sim = c; hit = t; } }
+    if (hit) { p.fill(0); p[LABELS.indexOf(hit.l)] = 1; }
+    return p;
+  });
+  const { labels, unsure } = settle(P);
 
   // Blickrichtung: Bauern und Könige beider Farben vergleichen
   const mean = s => { let a = 0, n = 0; labels.forEach((l, i) => { if (s.includes(l) && l) { a += i >> 3; n++; } }); return n ? a / n : 3.5; };
@@ -293,4 +298,31 @@ function lastMover(cells, labels) {
   if (o[1][0] < .1 || o[2][0] > o[1][0] * .6) return null;
   const f = [o[0][1], o[1][1]].filter(i => labels[i]);
   return f.length === 1 ? (labels[f[0]] === labels[f[0]].toUpperCase() ? 'w' : 'b') : null;
+}
+
+/* ---------- Fotos echter Bretter ---------- */
+let worker = null, nextId = 0;
+const waiting = new Map();
+function photoWorker(onProgress) {
+  if (!worker) {
+    worker = new Worker(new URL('./foto/worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      if (data.progress != null) return worker.onProgress?.(data.progress);
+      const w = waiting.get(data.id); waiting.delete(data.id);
+      if (data.error) w?.reject(new Error(data.error)); else w?.resolve(data);
+    };
+    worker.onerror = e => { e.preventDefault?.(); for (const w of waiting.values()) w.reject(new Error(e.message || 'Worker')); waiting.clear(); worker.terminate(); worker = null; };
+  }
+  worker.onProgress = onProgress;
+  return worker;
+}
+// canvas: Bild (oder Ausschnitt) mit dem ganzen Brett. Felder im Ergebnis stehen bereits in der Reihenfolge a8 bis h1.
+export async function readPhoto(canvas, box, onProgress) {
+  const N = 644, c = document.createElement('canvas'); c.width = c.height = N;
+  const x = c.getContext('2d', { willReadFrequently: true }), [l, t, r, b] = box || [0, 0, canvas.width, canvas.height], sx = N / (r - l), sy = N / (b - t);
+  x.imageSmoothingQuality = 'high'; x.drawImage(canvas, -l * sx, -t * sy, canvas.width * sx, canvas.height * sy);
+  const pixels = x.getImageData(0, 0, N, N).data, id = ++nextId;
+  const out = await new Promise((resolve, reject) => { waiting.set(id, { resolve, reject }); photoWorker(onProgress).postMessage({ id, pixels }, [pixels.buffer]); });
+  const P = Array.from({ length: 64 }, (_, i) => { const p = [...out.probs.subarray(i * 13, i * 13 + 13)]; if (i < 8 || i > 55) p[1] = p[7] = 0; return p; });
+  return { ...settle(P, .98), whiteBottom: true, blackView: out.direction[0] < Math.cos(100 * Math.PI / 180), mover: null, photo: true, features: null };
 }
